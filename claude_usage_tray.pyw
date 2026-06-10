@@ -27,7 +27,7 @@ USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 POLL_SECONDS = 180            # 查太頻繁會被端點限流（429）
 RATE_LIMIT_WAIT = 300         # 被限流時至少退避這麼多秒
 STALE_AFTER_MIN = 30          # 超過這麼多分鐘沒成功更新才顯示「?」
-NOTIFY_THRESHOLDS = (80, 95)  # 用量 % 達到時跳 toast 通知（每個重置週期各一次）
+NOTIFY_THRESHOLDS = (85, 95)  # 用量 % 達到時跳 toast 通知（每個重置週期各一次）
 
 COLOR_OK = "#2e9e44"
 COLOR_WARN = "#e0a000"
@@ -165,7 +165,9 @@ def maybe_notify(icon):
     for name, pct, reset in items:
         if pct is None:
             continue
-        key = (name, reset.isoformat() if reset else "")
+        # 取整到分鐘：API 回傳的重置時間帶微秒且每次查詢可能略有不同，
+        # 直接拿原值當 key 會把同一個週期誤判成新週期而重複通知
+        key = (name, reset.strftime("%Y-%m-%d %H:%M") if reset else "")
         done = notified.setdefault(key, set())
         for th in NOTIFY_THRESHOLDS:
             if pct >= th and th not in done:
