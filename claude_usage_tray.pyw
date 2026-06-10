@@ -24,7 +24,9 @@ import pystray
 CRED_PATH = Path.home() / ".claude" / ".credentials.json"
 CONFIG_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "ClaudeUsage" / "config.json"
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-POLL_SECONDS = 60
+POLL_SECONDS = 180            # 查太頻繁會被端點限流（429）
+RATE_LIMIT_WAIT = 300         # 被限流時至少退避這麼多秒
+STALE_AFTER_MIN = 30          # 超過這麼多分鐘沒成功更新才顯示「?」
 NOTIFY_THRESHOLDS = (80, 95)  # 用量 % 達到時跳 toast 通知（每個重置週期各一次）
 
 COLOR_OK = "#2e9e44"
@@ -40,6 +42,7 @@ state = {
     "weekly": None,
     "weekly_reset": None,
     "error": "尚未更新",
+    "last_success": None,   # 最後一次成功更新的時間
 }
 # 已通知的門檻，key 為 (metric, resets_at_iso)，value 為 set of thresholds
 notified = {}
@@ -48,6 +51,12 @@ config = {"overlay": True, "x": None, "y": None}
 
 stop_event = threading.Event()
 refresh_event = threading.Event()
+
+
+class RateLimited(Exception):
+    def __init__(self, retry_after):
+        super().__init__(f"查詢過於頻繁，{retry_after} 秒後重試")
+        self.retry_after = retry_after
 
 
 def ensure_single_instance():
@@ -87,6 +96,8 @@ def fetch_usage():
         },
         timeout=10,
     )
+    if resp.status_code == 429:
+        raise RateLimited(int(resp.headers.get("retry-after", RATE_LIMIT_WAIT)))
     resp.raise_for_status()
     data = resp.json()
 
@@ -168,18 +179,32 @@ def maybe_notify(icon):
                     pass
 
 
+def is_fresh():
+    """最後一次成功更新是否還夠新（呼叫端需持有 state_lock）。"""
+    return (state["last_success"] is not None and
+            (datetime.now() - state["last_success"]).total_seconds() < STALE_AFTER_MIN * 60)
+
+
 def update_once(icon):
+    """更新一次，回傳下次輪詢前要等的秒數。"""
+    wait = POLL_SECONDS
     try:
         s_pct, s_reset, w_pct, w_reset = fetch_usage()
         with state_lock:
             state.update(ok=True, error=None, session=s_pct,
-                         session_reset=s_reset, weekly=w_pct, weekly_reset=w_reset)
+                         session_reset=s_reset, weekly=w_pct, weekly_reset=w_reset,
+                         last_success=datetime.now())
+    except RateLimited as e:
+        wait = max(e.retry_after, RATE_LIMIT_WAIT)
+        with state_lock:
+            state.update(ok=False, error=str(e))
     except Exception as e:
         with state_lock:
             state.update(ok=False, error=str(e)[:80])
 
     with state_lock:
-        if state["ok"]:
+        if state["ok"] or is_fresh():
+            # 暫時抓不到新資料時沿用最後一次成功的數字，避免一直閃問號
             icon.icon = render_icon(
                 f"{state['session']:.0f}" if state["session"] is not None else "?",
                 pick_color(state["session"], state["weekly"]),
@@ -189,6 +214,7 @@ def update_once(icon):
                 f" ({fmt_reset(state['session_reset'])})"
                 f" | W {fmt_pct(state['weekly'])}"
                 f" ({fmt_reset(state['weekly_reset'], True)})"
+                + ("" if state["ok"] else "（暫停更新）")
             )
         else:
             icon.icon = render_icon("?", COLOR_STALE)
@@ -197,12 +223,13 @@ def update_once(icon):
 
     if state["ok"]:
         maybe_notify(icon)
+    return wait
 
 
 def poll_loop(icon):
     while not stop_event.is_set():
-        update_once(icon)
-        refresh_event.wait(POLL_SECONDS)
+        wait = update_once(icon)
+        refresh_event.wait(wait)
         refresh_event.clear()
 
 
@@ -282,8 +309,10 @@ class Overlay:
             self.root.destroy()
             return
         with state_lock:
-            if state["ok"]:
+            if state["ok"] or is_fresh():
                 text = f"S {fmt_pct(state['session'])}   W {fmt_pct(state['weekly'])}"
+                if not state["ok"]:
+                    text += " *"  # 星號＝顯示的是最後一次成功的數字
                 color = pick_color(state["session"], state["weekly"])
             else:
                 text = "Claude ?"
