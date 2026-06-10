@@ -32,8 +32,8 @@ Windows 系統匣小工具，即時監控 Claude Code（Pro / Max 訂閱）的�
 ### 方法一：從原始碼執行
 
 ```powershell
-git clone https://github.com/pigbaby1231/windows_claude_usage.git
-cd windows_claude_usage
+git clone https://github.com/pigbaby1231/windows-claude-usage.git
+cd windows-claude-usage
 pip install -r requirements.txt
 pythonw claude_usage_tray.pyw
 ```
