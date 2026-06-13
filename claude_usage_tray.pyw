@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageTk
 import pystray
 
 CRED_PATH = Path.home() / ".claude" / ".credentials.json"
@@ -123,26 +123,16 @@ def pick_color(session, weekly):
     return COLOR_OK
 
 
-def load_font(size):
-    for name in ("arialbd.ttf", "arial.ttf", "msyhbd.ttc", "msyh.ttc"):
-        try:
-            return ImageFont.truetype(f"C:/Windows/Fonts/{name}", size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
+def _resource_path(rel):
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    return base / rel
 
 
-def render_icon(text, color):
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, 63, 63], radius=14, fill=color)
-    font = load_font(40 if len(text) <= 2 else 30)
-    left, top, right, bottom = d.textbbox((0, 0), text, font=font)
-    d.text(
-        ((64 - (right - left)) / 2 - left, (64 - (bottom - top)) / 2 - top),
-        text, font=font, fill="white",
-    )
-    return img
+def load_tray_icon():
+    try:
+        return Image.open(_resource_path("img/icon.jpg")).resize((64, 64), Image.LANCZOS).convert("RGBA")
+    except Exception:
+        return Image.new("RGBA", (64, 64), (0, 0, 0, 255))
 
 
 def fmt_pct(v):
@@ -206,11 +196,6 @@ def update_once(icon):
 
     with state_lock:
         if state["ok"] or is_fresh():
-            # 暫時抓不到新資料時沿用最後一次成功的數字，避免一直閃問號
-            icon.icon = render_icon(
-                f"{state['session']:.0f}" if state["session"] is not None else "?",
-                pick_color(state["session"], state["weekly"]),
-            )
             icon.title = (
                 f"Claude 用量  S {fmt_pct(state['session'])}"
                 f" ({fmt_reset(state['session_reset'])})"
@@ -219,7 +204,6 @@ def update_once(icon):
                 + ("" if state["ok"] else "（暫停更新）")
             )
         else:
-            icon.icon = render_icon("?", COLOR_STALE)
             icon.title = f"Claude 用量：{state['error']}"
     icon.update_menu()
 
@@ -268,16 +252,33 @@ class Overlay:
         self.root.overrideredirect(True)        # 無邊框、不出現在工作列
         self.root.attributes("-topmost", True)  # 永遠置頂
         self.root.attributes("-alpha", 0.88)
-        self.label = tk.Label(
-            self.root, text="Claude …", fg="white", bg=COLOR_STALE,
-            font=("Segoe UI", 11, "bold"), padx=10, pady=4,
+
+        self.frame = tk.Frame(self.root, bg=COLOR_STALE)
+        self.frame.pack()
+
+        try:
+            ico = Image.open(_resource_path("img/icon.jpg")).resize((24, 24), Image.LANCZOS)
+            self._ico_photo = ImageTk.PhotoImage(ico)
+        except Exception:
+            self._ico_photo = None
+
+        self.icon_label = tk.Label(
+            self.frame, image=self._ico_photo, bg=COLOR_STALE, padx=4, pady=4,
         )
-        self.label.pack()
+        self.icon_label.pack(side="left")
+
+        self.label = tk.Label(
+            self.frame, text="…", fg="white", bg=COLOR_STALE,
+            font=("Segoe UI", 11, "bold"), padx=6, pady=4,
+        )
+        self.label.pack(side="left")
+
         self._drag = None
-        self.label.bind("<ButtonPress-1>", self._drag_start)
-        self.label.bind("<B1-Motion>", self._drag_move)
-        self.label.bind("<ButtonRelease-1>", self._drag_end)
-        self.label.bind("<Button-3>", self._hide)  # 右鍵：隱藏（可從系統匣選單再開）
+        for w in (self.frame, self.icon_label, self.label):
+            w.bind("<ButtonPress-1>", self._drag_start)
+            w.bind("<B1-Motion>", self._drag_move)
+            w.bind("<ButtonRelease-1>", self._drag_end)
+            w.bind("<Button-3>", self._hide)  # 右鍵：隱藏（可從系統匣選單再開）
 
         self.root.update_idletasks()
         if config["x"] is not None and config["y"] is not None:
@@ -319,6 +320,8 @@ class Overlay:
             else:
                 text = "Claude ?"
                 color = COLOR_STALE
+        self.frame.config(bg=color)
+        self.icon_label.config(bg=color)
         self.label.config(text=text, bg=color)
         if config["overlay"]:
             self.root.deiconify()
@@ -335,7 +338,7 @@ def main():
     load_config()
     icon = pystray.Icon(
         "ClaudeUsage",
-        icon=render_icon("…", COLOR_STALE),
+        icon=load_tray_icon(),
         title="Claude 用量：載入中",
         menu=pystray.Menu(
             pystray.MenuItem(menu_session, None, enabled=False),
